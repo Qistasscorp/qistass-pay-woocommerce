@@ -3,7 +3,7 @@
  * Plugin Name: Qistass Pay for WooCommerce
  * Plugin URI: https://pay.qistass.com
  * Description: بوابة دفع Qistass Pay لمتاجر WooCommerce.
- * Version: 1.3.3
+ * Version: 1.4.1
  * Author: Qistass LLC
  * Author URI: https://qistass.com
  * Requires Plugins: woocommerce
@@ -60,6 +60,37 @@ function qistass_pay_gateway_init() {
 
             // Webhook الخلفي
             add_action('woocommerce_api_qistass_pay_webhook', array($this, 'handle_webhook'));
+
+            // نافذة منبثقة بدل تحويل صفحة كاملة عند اختيار Qistass Pay —
+            // 2026-08-14. يعترض إرسال الطلب عبر خطاف ووكومرس الرسمي الخاص
+            // بهذه البوابة بالذات (checkout_place_order_qistass_pay)، ما
+            // بيأثر إطلاقًا على أي وسيلة دفع أخرى. process_payment() نفسها
+            // ما تغيّرت أبدًا.
+            add_action('wp_enqueue_scripts', array($this, 'enqueue_popup_checkout_script'));
+        }
+
+        public function enqueue_popup_checkout_script() {
+            if (!function_exists('is_checkout') || !is_checkout() || !$this->is_available()) {
+                return;
+            }
+
+            $script_path = plugin_dir_path(__FILE__) . 'assets/qistass-pay-popup-checkout.js';
+
+            // filemtime() as the version string, not a hardcoded number —
+            // busts the browser/host CDN cache automatically on every real
+            // file change, no manual version bump to remember (a stale-cache
+            // bug already hit exactly this during development: re-uploading
+            // the file with the same '1.0.0' version kept serving the old
+            // cached copy indefinitely).
+            $version = file_exists($script_path) ? (string) filemtime($script_path) : '1.0.0';
+
+            wp_enqueue_script(
+                'qistass-pay-popup-checkout',
+                plugin_dir_url(__FILE__) . 'assets/qistass-pay-popup-checkout.js',
+                array('jquery', 'wc-checkout'),
+                $version,
+                true
+            );
         }
 
         public function get_icon() {
@@ -414,4 +445,29 @@ add_filter('woocommerce_payment_gateways', 'qistass_add_gateway_class');
 function qistass_add_gateway_class($gateways) {
     $gateways[] = 'WC_Gateway_Qistass_Pay';
     return $gateways;
+}
+
+// === Qistass Pay: clarify the "order received" page for unpaid orders ===
+// WooCommerce's thank-you page shows the same "تم استلام الطلب" heading for
+// EVERY order regardless of payment status — a customer who backs out of
+// Qistass Pay's checkout without paying lands on a page that reads exactly
+// like a successful purchase. The order's real status (on-hold, not paid)
+// was always correct; only this customer-facing text was misleading.
+// Scoped narrowly: only fires for qistass_pay orders that are genuinely
+// unpaid — every other payment method / paid order is untouched.
+add_filter('woocommerce_thankyou_order_received_text', 'qistass_pay_clarify_unpaid_thankyou_text', 10, 2);
+
+function qistass_pay_clarify_unpaid_thankyou_text($text, $order) {
+    if (!$order || $order->get_payment_method() !== 'qistass_pay') {
+        return $text;
+    }
+
+    if (!$order->is_paid() && $order->has_status(array('on-hold', 'pending'))) {
+        return __(
+            'طلبك بانتظار تأكيد الدفع — لم يتم تأكيد عملية الدفع بعد. إذا كنت قد أكملت الدفع بالفعل، ستتحدّث حالة الطلب تلقائيًا خلال دقائق. وإذا لم تُكمل عملية الدفع، لم يُخصم أي مبلغ من حسابك، ويمكنك إعادة المحاولة في أي وقت.',
+            'qistass-pay'
+        );
+    }
+
+    return $text;
 }
