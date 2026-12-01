@@ -6,7 +6,7 @@ Tested up to: 6.6
 Requires PHP: 7.4
 WC requires at least: 8.0
 WC tested up to: 11.0
-Stable tag: 1.4.1
+Stable tag: 1.4.2
 License: MIT
 
 Official Qistass Pay payment gateway for WooCommerce — accept payments via
@@ -43,6 +43,15 @@ the underlying API this plugin wraps.
 6. Enable the gateway and you're done — no code changes needed.
 
 == Changelog ==
+
+= 1.4.2 =
+* The webhook secret now defaults to your secret key, which is what Qistass
+  Pay signs webhooks with. Leave the field empty; before this, an empty field
+  meant every webhook was rejected and orders only completed on the return
+  page.
+* Full refunds from the WooCommerce order screen. Wallet payments go back to
+  the customer's wallet right away; card, USDT and Sham Cash payments are
+  refunded through Qistass Pay support.
 
 = 1.4.1 =
 * Fixed: after finishing (or cancelling) payment inside the popup, the

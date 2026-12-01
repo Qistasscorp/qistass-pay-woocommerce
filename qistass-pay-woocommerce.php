@@ -3,7 +3,7 @@
  * Plugin Name: Qistass Pay for WooCommerce
  * Plugin URI: https://pay.qistass.com
  * Description: بوابة دفع Qistass Pay لمتاجر WooCommerce.
- * Version: 1.4.1
+ * Version: 1.4.2
  * Author: Qistass LLC
  * Author URI: https://qistass.com
  * Requires Plugins: woocommerce
@@ -37,7 +37,7 @@ function qistass_pay_gateway_init() {
             $this->has_fields         = false;
             $this->method_title       = __('Qistass Pay', 'qistass-pay');
             $this->method_description = __('بوابة دفع Qistass Pay الآمنة لمتاجر WooCommerce.', 'qistass-pay');
-            $this->supports           = array('products');
+            $this->supports           = array('products', 'refunds');
 
             $this->init_form_fields();
             $this->init_settings();
@@ -48,7 +48,12 @@ function qistass_pay_gateway_init() {
             $this->secret_key        = trim((string) $this->get_option('secret_key', ''));
             $this->merchant_number   = trim((string) $this->get_option('merchant_number', ''));
             $this->api_base_url      = untrailingslashit(trim((string) $this->get_option('api_base_url', 'https://pay.qistass.com')));
+            // Qistass Pay signs webhooks with the secret key itself; the separate
+            // field is only an override and is normally left empty.
             $this->webhook_secret    = trim((string) $this->get_option('webhook_secret', ''));
+            if ($this->webhook_secret === '') {
+                $this->webhook_secret = $this->secret_key;
+            }
             $this->debug             = 'yes' === $this->get_option('debug', 'no');
 
             $this->logger = wc_get_logger();
@@ -136,9 +141,9 @@ function qistass_pay_gateway_init() {
                     'type'        => 'password',
                 ),
                 'webhook_secret' => array(
-                    'title'       => __('Webhook Secret', 'qistass-pay'),
+                    'title'       => __('سر الـ Webhook (اختياري)', 'qistass-pay'),
                     'type'        => 'password',
-                    'description' => __('Secret used to verify incoming webhooks from Qistass Pay.', 'qistass-pay'),
+                    'description' => __('اتركه فارغًا. قسطاس باي توقّع الإشعارات بمفتاحك السري نفسه، والإضافة تستخدمه تلقائيًا.', 'qistass-pay'),
                 ),
                 'debug' => array(
                     'title'       => __('وضع التصحيح (Debug)', 'qistass-pay'),
@@ -327,6 +332,68 @@ function qistass_pay_gateway_init() {
                 'reason'  => 'not_verified',
                 'data'    => $verify_data,
             );
+        }
+
+        /**
+         * Full refunds from the WooCommerce order screen. Payments made from a
+         * Qistass Pay wallet go back to the customer's wallet right away; card,
+         * USDT and Sham Cash payments are refunded through Qistass Pay support.
+         */
+        public function process_refund($order_id, $amount = null, $reason = '') {
+            $order = wc_get_order($order_id);
+            if (!$order) {
+                return new WP_Error('qistass_refund', __('الطلب غير موجود.', 'qistass-pay'));
+            }
+
+            $transaction_id = $order->get_transaction_id();
+            if (empty($transaction_id)) {
+                return new WP_Error('qistass_refund', __('لا يوجد رقم عملية لهذا الطلب في Qistass Pay.', 'qistass-pay'));
+            }
+
+            if ($amount !== null && abs((float) $amount - (float) $order->get_total()) >= 0.01) {
+                return new WP_Error('qistass_refund', __('Qistass Pay تدعم استرجاع كامل المبلغ فقط.', 'qistass-pay'));
+            }
+
+            $response = wp_remote_post($this->api_base_url . '/api/v1/refund-payment', array(
+                'method'  => 'POST',
+                'timeout' => 30,
+                'headers' => array(
+                    'Content-Type' => 'application/json',
+                ),
+                'body'    => wp_json_encode(array(
+                    'public_key'      => $this->public_key,
+                    'secret_key'      => $this->secret_key,
+                    'merchant_number' => $this->merchant_number,
+                    'transaction_id'  => $transaction_id,
+                )),
+            ));
+
+            if (is_wp_error($response)) {
+                $this->log('Refund failed (Network)', array('error' => $response->get_error_message()), 'error');
+
+                return new WP_Error('qistass_refund', __('تعذّر الاتصال بـ Qistass Pay. حاول مرة أخرى.', 'qistass-pay'));
+            }
+
+            $data   = json_decode(wp_remote_retrieve_body($response), true);
+            $status = isset($data['status']) ? (string) $data['status'] : '';
+            $this->log('Refund API response', array('response' => $data));
+
+            if ($status === 'refunded') {
+                $order->add_order_note(sprintf(
+                    __('تم استرجاع المبلغ عبر Qistass Pay. رقم عملية الاسترجاع: %s', 'qistass-pay'),
+                    isset($data['refund_transaction_id']) ? $data['refund_transaction_id'] : '-'
+                ));
+
+                return true;
+            }
+
+            if ($status === 'refund_via_support') {
+                return new WP_Error('qistass_refund', __('هذه الدفعة تمت بالبطاقة أو USDT أو شام كاش، ويتم استرجاعها عبر دعم Qistass Pay.', 'qistass-pay'));
+            }
+
+            $message = isset($data['message']) ? (string) $data['message'] : __('تعذّر الاسترجاع.', 'qistass-pay');
+
+            return new WP_Error('qistass_refund', $message);
         }
 
         public function handle_callback() {
